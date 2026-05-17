@@ -1,0 +1,22 @@
+{
+  "name": "dishly",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "predev": "node scripts/kill-ports.js",
+    "dev": "concurrently --kill-others --prefix-colors=green,blue --names=SERVER,WEB \"npm run dev -w apps/server\" \"npm run dev -w apps/web\"",
+    "dev:server": "npm run predev && npm run dev -w apps/server",
+    "dev:web": "npm run predev && npm run dev -w apps/web",
+    "dev:mobile": "npm run dev -w apps/mobile",
+    "build": "npm run build -w packages/shared && npm run build -w apps/web && npm run build -w apps/server",
+    "lint": "eslint . --ext ts,tsx"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2",
+    "typescript": "^5.4.0"
+  }
+}

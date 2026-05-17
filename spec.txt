@@ -1,0 +1,1432 @@
+TECHNICAL SPECIFICATION
+dish.ly
+QR-Based Contactless Restaurant Ordering System
+Complete Product Blueprint for Replit
+ARCHITECTURE GUIDE DATABASE SCHEMA API DESIGN EDGE CASES
+PWA / REACT / TYPESCRIPT / POSTGRESQL
+Contents
+COMPLETE REFERENCE FOR BUILDING DISH.LY
+1. Executive Summary & Architecture Decision
+2. System Architecture Overview
+3. Database Schema & Data Model
+4. Complete API Specification
+5. User Flows & State Machines
+6. Screen-by-Screen Design Spec
+7. Real-Time & WebSocket Design
+8. Payment Integration
+9. Edge Cases & Error Handling
+10. Security & Compliance
+11. Implementation Roadmap
+12. Replit Deployment Guide
+13. Testing Strategy
+14. Appendices
+1Executive Summary & Architecture Decision
+Executive Summary & Architecture
+1
+Decision
+1.1 Product Vision
+dish.ly is a QR-code-based contactless restaurant ordering platform. Customers scan a QR code at
+their table, browse a digital menu, customize their orders, pay through integrated payment gateways,
+and receive real-time status updates — all without interacting with a waiter. The system serves three
+distinct user roles: Diners (customers), Kitchen Staff (order fulfillment), and Restaurant Managers
+(menu management, analytics, settings).
+1.2 Why PWA Over Flutter for Replit
+Critical Architecture Decision
+After analyzing Replit's capabilities and industry best practices, the recommended stack is a
+Progressive Web App (PWA) built with React + TypeScript, not Flutter. This decision is based
+on technical constraints and real-world QR-ordering system patterns.
+Table 1. Flutter vs PWA Analysis for dish.ly on Replit
+Factor Flutter on Replit PWA (React) Winner
+Replit Support Limited — can run Flutter Web but not Full native support — Replit is built PWA
+compile native iOS/Android for web apps
+Customer Would require app store download Scan QR → instant access via PWA
+Experience browser, add to home screen
+Industry No major QR ordering uses native Toast, Square, Sunday all use PWA
+Standard apps web-based systems
+Camera/QR Native SDK not available on Replit Web Camera API works perfectly PWA
+Access for QR scanning
+Payment Limited web payment support Stripe.js, PayPal, Square Web PWA
+Integration SDK fully supported
+Development Slower hot reload, complex setup Fast iteration, huge ecosystem PWA
+Speed
+3
+1Executive Summary & Architecture Decision
+Offline Support Works but complex Service Workers provide robust offline menu PWA
+caching
+Push Not available in Flutter Web Push API supported PWA
+Notifications Web
+1.3 Recommended Tech Stack
+Table 2. dish.ly Complete Tech Stack for Replit
+Layer Technology Purpose
+Frontend (Customer) React 18 + TypeScript + Vite PWA for menu browsing, ordering, payment
+Frontend (Kitchen) React 18 + TypeScript + Vite Real-time order display, status management
+Frontend (Admin) React 18 + TypeScript + Vite Menu management, analytics, settings
+UI Components Tailwind CSS + shadcn/ui Consistent, accessible design system
+Backend Node.js + Express REST API + WebSocket server
+Database PostgreSQL (via Replit DB or Neon) Relational data with JSON support
+ORM Drizzle ORM Type-safe database operations
+Auth JWT + bcrypt Stateless session management
+Payments Stripe Elements Secure card processing
+QR Generation qrcode (npm) Dynamic QR code generation
+Real-Time Socket.io Live order updates
+Deployment Replit Autoscale Auto-scaling web service
+1.4 Three-App Architecture
+dish.ly consists of three separate web applications that share a single backend:
+1. Customer App ( / ) — The PWA customers access by scanning QR codes. Features: menu
+browsing, cart, customization, payment, order tracking.
+2. Kitchen Display System (KDS) ( /kitchen ) — Full-screen real-time order dashboard for kitchen
+staff. Features: incoming orders, timers, status updates, order history.
+4
+1Executive Summary & Architecture Decision
+3. Manager Dashboard ( /admin ) — Restaurant management interface. Features: menu CRUD, QR
+code generation, analytics, staff management, settings.
+Three Frontend Apps Shared Backend
++------------------+ +------------------+
+| Customer PWA |-------->| Express REST API |
+| QR→Menu→Order→Pay| +------------------+
++------------------+ |
++------------------+ +------------------+
+| Kitchen Display |-------->| Socket.io Server |
+| Real-time Orders | +------------------+
++------------------+ |
++------------------+ v
+g| Manager Dashboard| +------------------+
+| Menu/Analytics |-------->| PostgreSQL DB |
++------------------+ +------------------+
+5
+2System Architecture Overview
+System Architecture Overview
+2
+2.1 High-Level Architecture
++-----------+ +----------------+ +------------------+
+| Diner |---->| Replit Hosting |---->| Express API |
+| Smartphone| | (PWA + Static) | +------------------+
++-----------+ +----------------+ |
+^ |
+| +------------------+ |
+| | Socket.io Server |<----------+
+| +------------------+ |
+| | |
+| v v
+| +-----------+ +------------------+
+| | Kitchen | | PostgreSQL |
+| | Tablet | | DB |
+| +-----------+ +------------------+
+| |
+| +------------------+ |
+| | Stripe API |<-----------+
++---------+ (Webhooks) |
++------------------+
+2.2 Request Flow
+Customer Order Flow
+1. Customer scans QR code at table (e.g., dishly.replit.app/t/TheBurgerJoint/T12 )
+2. PWA loads from Replit CDN, establishes WebSocket connection
+3. API validates table token, returns menu data with restaurant branding
+4. Customer browses menu, adds items to cart with customizations
+5. On checkout, API creates order record with status: pending_payment
+6. Stripe Elements processes payment, webhook confirms success
+7. Order status updates to confirmed , kitchen receives real-time notification
+8. Kitchen updates order status (preparing → ready → served) via WebSocket
+9. Customer sees live status updates on their device
+6
+2System Architecture Overview
+Kitchen Flow
+1. Kitchen staff logs into KDS on tablet/browser at /kitchen
+2. Socket.io connection established with room: restaurant_id
+3. New orders appear instantly with sound notification
+4. Staff clicks "Accept" → status updates to preparing
+5. Staff clicks "Ready" → status updates to ready_for_pickup
+6. Waiter confirms delivery → status updates to served
+2.3 Data Flow Architecture
+Table 3. Data Flow Patterns by Feature
+Feature Read Pattern Write Pattern Real-Time
+Menu Display GET /api/menu — cached 5 Manager mutations — cache No
+min invalidation
+Cart Local state + sessionStorage No server writes until checkout No
+Order GET validate table POST /api/orders — Yes — kitchen
+Placement transactional broadcast
+Order WebSocket subscription Kitchen PATCH status Yes — customer
+Tracking push
+Payment GET /api/payment/intent Stripe webhook POST Yes — status update
+Analytics GET /api/analytics — Background cron + No
+aggregated materialized views
+7
+2System Architecture Overview
+2.4 URL Structure
+/* Customer PWA (menu, order, pay)
+/kitchen Kitchen Display System (KDS login → dashboard)
+/kitchen/:token Authenticated KDS session
+/admin Manager Dashboard login
+/admin/dashboard Overview & analytics
+/admin/menu Menu management
+/admin/tables Table & QR code management
+/admin/orders Order history
+/admin/settings Restaurant settings
+/admin/staff Staff account management
+8
+3Database Schema & Data Model
+Database Schema & Data Model
+3
+3.1 Entity Relationship Diagram
+restaurants //--o{ tables : owns
+restaurants //--o{ menu_categories : has
+restaurants //--o{ menu_items : offers
+restaurants //--o{ staff : employs
+restaurants //--o{ orders : receives
+menu_categories //--o{ menu_items : contains
+menu_items //--o{ customizations : has
+customizations //--o{ customization_options : provides
+orders //--o{ order_items : contains
+orders //--o{ payments : has
+tables //--o{ orders : placed_at
+staff //--o{ orders : processed_by
+3.2 Complete Schema Definition
+restaurants
+Column Type Constraints Description
+id UUID PK, default Unique identifier
+gen_random_uuid()
+slug VARCHAR(50) UNIQUE, NOT NULL URL-safe name (the-burger-
+joint)
+name VARCHAR(100) NOT NULL Display name
+description TEXT Tagline or description
+logo_url VARCHAR(255) S3/Replit CDN URL
+primary_color VARCHAR(7) DEFAULT '#ff6b35' Brand color hex
+currency VARCHAR(3) DEFAULT 'USD' ISO 4217 code
+tax_rate DECIMAL(5,4) DEFAULT 0.0000 Tax percentage (e.g., 0.0825)
+service_charge_rate DECIMAL(5,4) DEFAULT 0.0000 Auto-gratuity %
+9
+3Database Schema & Data Model
+timezone VARCHAR(50) DEFAULT 'America/New_York' tz database name
+address VARCHAR(255) Physical address
+phone VARCHAR(20) Contact number
+is_active BOOLEAN DEFAULT true Soft delete flag
+settings JSONB DEFAULT '{}' Feature flags, timing config
+stripe_account_id VARCHAR(255) Connected Stripe account
+stripe_public_key VARCHAR(255) For client-side Stripe
+created_at TIMESTAMPTZ DEFAULT now()
+updated_at TIMESTAMPTZ DEFAULT now()
+staff
+Column Type Constraints Description
+id UUID PK
+restaurant_id UUID FK → restaurants.id
+email VARCHAR(255) NOT NULL Login credential
+password_hash VARCHAR(255) NOT NULL bcrypt hash
+first_name VARCHAR(50) NOT NULL
+last_name VARCHAR(50)
+role VARCHAR(20) DEFAULT 'staff' Enum: owner, manager, chef, staff
+pin_code VARCHAR(10) Quick login for KDS
+is_active BOOLEAN DEFAULT true
+last_login TIMESTAMPTZ
+created_at TIMESTAMPTZ DEFAULT now()
+10
+3Database Schema & Data Model
+tables
+Column Type Constraints Description
+id UUID PK
+restaurant_id UUID FK → restaurants.id
+number VARCHAR(20) NOT NULL Display label ("12", "A-5")
+qr_token VARCHAR(64) UNIQUE, NOT NULL Cryptographic random token
+seats INTEGER DEFAULT 4 Capacity
+section VARCHAR(50) "Indoor", "Patio", "Bar"
+is_active BOOLEAN DEFAULT true
+created_at TIMESTAMPTZ DEFAULT now()
+menu_categories
+Column Type Constraints Description
+id UUID PK
+restaurant_id UUID FK → restaurants.id
+name VARCHAR(100) NOT NULL "Starters", "Mains"
+description VARCHAR(255) Optional subtitle
+sort_order INTEGER DEFAULT 0 Display sequence
+is_active BOOLEAN DEFAULT true
+created_at TIMESTAMPTZ DEFAULT now()
+menu_items
+Column Type Constraints Description
+id UUID PK
+11
+3Database Schema & Data Model
+restaurant_id UUID FK → restaurants.id
+category_id UUID FK → menu_categories.id
+name VARCHAR(100) NOT NULL
+description TEXT Ingredients, details
+price DECIMAL(10,2) NOT NULL Base price in cents unit
+image_url VARCHAR(255) Photo URL
+allergens VARCHAR[] DEFAULT '{}' ["gluten", "dairy"]
+dietary_tags VARCHAR[] DEFAULT '{}' ["vegan", "halal"]
+preparation_time INTEGER DEFAULT 15 Estimated minutes
+is_available BOOLEAN DEFAULT true Can customers order?
+is_featured BOOLEAN DEFAULT false Show on homepage?
+sort_order INTEGER DEFAULT 0
+created_at TIMESTAMPTZ DEFAULT now()
+customizations
+Column Type Constraints Description
+id UUID PK
+menu_item_id UUID FK → menu_items.id
+name VARCHAR(100) NOT NULL "Choose Size", "Extras"
+type VARCHAR(20) DEFAULT 'single' single | multiple
+is_required BOOLEAN DEFAULT false Must customer choose?
+sort_order INTEGER DEFAULT 0
+created_at TIMESTAMPTZ DEFAULT now()
+12
+3Database Schema & Data Model
+customization_options
+Column Type Constraints Description
+id UUID PK
+customization_id UUID FK → customizations.id
+name VARCHAR(100) NOT NULL "Large", "Extra Cheese"
+price_adjustment DECIMAL(10,2) DEFAULT 0.00 Additional cost
+is_available BOOLEAN DEFAULT true
+sort_order INTEGER DEFAULT 0
+created_at TIMESTAMPTZ DEFAULT now()
+orders
+Column Type Constraints Description
+id UUID PK
+restaurant_id UUID FK → restaurants.id
+table_id UUID FK → tables.id
+customer_name VARCHAR(100) Optional guest name
+customer_phone VARCHAR(20) For order lookup
+session_id VARCHAR(64) NOT NULL Anonymous session token
+status VARCHAR(20) DEFAULT 'pending' See state machine below
+subtotal DECIMAL(10,2) NOT NULL Sum of items
+tax_amount DECIMAL(10,2) DEFAULT 0 Calculated tax
+service_charge DECIMAL(10,2) DEFAULT 0 Auto-gratuity
+tip_amount DECIMAL(10,2) DEFAULT 0 Customer tip
+total DECIMAL(10,2) NOT NULL Final charge amount
+13
+3Database Schema & Data Model
+payment_status VARCHAR(20) DEFAULT pending | processing | paid | failed |
+'pending' refunded
+special_instructions TEXT Customer notes
+created_at TIMESTAMPTZ DEFAULT now()
+updated_at TIMESTAMPTZ DEFAULT now()
+order_items
+Column Type Constraints Description
+id UUID PK
+order_id UUID FK → orders.id, ON DELETE CASCADE
+menu_item_id UUID FK → menu_items.id
+item_name VARCHAR(100) NOT NULL Snapshotted name
+unit_price DECIMAL(10,2) NOT NULL Snapshotted price
+quantity INTEGER DEFAULT 1
+customizations JSONB DEFAULT '[]' [{name, option, price}]
+subtotal DECIMAL(10,2) NOT NULL unit_price * qty + custom
+special_notes VARCHAR(255) Per-item instruction
+payments
+Column Type Constraints Description
+id UUID PK
+order_id UUID FK → orders.id
+stripe_payment_intent_id VARCHAR(255) Stripe reference
+amount DECIMAL(10,2) NOT NULL Charged amount
+currency VARCHAR(3) DEFAULT 'USD'
+status VARCHAR(20) succeeded | failed | pending
+14
+3Database Schema & Data Model
+failure_code VARCHAR(50) Error code if failed
+created_at TIMESTAMPTZ DEFAULT now()
+order_status_history
+Column Type Constraints Description
+id UUID PK
+order_id UUID FK → orders.id
+status VARCHAR(20) NOT NULL New status value
+changed_by UUID FK → staff.id, nullable System or staff
+notes VARCHAR(255) Reason for change
+created_at TIMESTAMPTZ DEFAULT now()
+3.3 Indexes
+/- Performance-critical indexes
+CREATE INDEX idx_tables_qr_token ON tables(qr_token);
+CREATE INDEX idx_tables_restaurant ON tables(restaurant_id);
+CREATE INDEX idx_menu_items_category ON menu_items(category_id);
+CREATE INDEX idx_menu_items_restaurant ON menu_items(restaurant_id);
+CREATE INDEX idx_orders_restaurant ON orders(restaurant_id);
+CREATE INDEX idx_orders_table ON orders(table_id);
+CREATE INDEX idx_orders_status ON orders(status);
+CREATE INDEX idx_orders_session ON orders(session_id);
+CREATE INDEX idx_order_items_order ON order_items(order_id);
+CREATE INDEX idx_payments_order ON payments(order_id);
+CREATE INDEX idx_payments_stripe ON payments(stripe_payment_intent_id);
+15
+4Complete API Specification
+Complete API Specification
+4
+4.1 Authentication
+Table 4. Auth Endpoints
+Method Path Auth Description
+POST /api/auth/staff/login None Staff login, returns JWT
+POST /api/auth/staff/logout JWT Invalidate session
+GET /api/auth/staff/me JWT Current staff profile
+POST /api/auth/staff/refresh Refresh token New access token
+16
+4Complete API Specification
+POST /api/auth/staff/login
+Request:
+{
+"email": "chef@burgerjoint.com",
+"password": "securepass123",
+"pin_code": null // alternative to password for KDS
+}
+Response 200:
+{
+"access_token": "eyJhbGc//.",
+"refresh_token": "eyJhbGc//.",
+"staff": {
+"id": "uuid",
+"first_name": "Gordon",
+"last_name": "Ramsay",
+"role": "chef",
+"restaurant": {
+"id": "uuid",
+"name": "The Burger Joint",
+"slug": "the-burger-joint",
+"primary_color": "#ff6b35",
+"currency": "USD"
+}
+}
+}
+Response 401:
+{ "error": "INVALID_CREDENTIALS", "message": "Email or password is incorrect" }
+4.2 Customer-Facing API (No Auth Required)
+Table 5. Customer API Endpoints
+Method Path Description
+GET /api/r/:slug Get restaurant public info by slug
+GET /api/r/:slug/menu Full menu with categories and customizations
+GET /api/t/:token Validate table QR token
+POST /api/orders Create new order
+GET /api/orders/:id Get order by ID (with session token)
+17
+4Complete API Specification
+GET /api/orders/:id/status Poll order status
+POST /api/payment/intent Create Stripe PaymentIntent
+POST /api/payment/confirm Confirm cash payment (for cash orders)
+GET /api/r/:slug/menu — Full Menu Response
+Response 200:
+{
+"restaurant": {
+"id": "uuid",
+"name": "The Burger Joint",
+"primary_color": "#ff6b35",
+"currency": "USD",
+"tax_rate": 0.0825
+},
+"categories": [
+{
+"id": "uuid",
+"name": "Burgers",
+"sort_order": 1,
+"items": [
+{
+"id": "uuid",
+"name": "Classic Cheeseburger",
+"description": "Angus beef, cheddar, lettuce, tomato",
+"price": 14.99,
+"image_url": "https:////.",
+"allergens": ["gluten", "dairy"],
+"dietary_tags": [],
+"preparation_time": 12,
+"customizations": [
+{
+"id": "uuid",
+"name": "Patty Style",
+"type": "single",
+"is_required": true,
+"options": [
+{ "id": "uuid", "name": "Regular", "price_adjustment": 0 },
+{ "id": "uuid", "name": "Double", "price_adjustment": 5.00 }
+]
+}
+]
+}
+]
+}
+]
+}
+18
+4Complete API Specification
+POST /api/orders — Create Order
+Request:
+{
+"table_token": "abc123//.",
+"customer_name": "John",
+"customer_phone": "+1-555-0123",
+"items": [
+{
+"menu_item_id": "uuid",
+"quantity": 2,
+"selected_customizations": [
+{
+"customization_id": "uuid",
+"option_id": "uuid"
+}
+],
+"special_notes": "No onions please"
+}
+],
+"tip_amount": 4.50,
+"special_instructions": "Birthday celebration!",
+"payment_method": "card" // "card" | "cash"
+}
+Response 201:
+{
+"order": {
+"id": "uuid",
+"status": "pending",
+"subtotal": 39.98,
+"tax_amount": 3.30,
+"tip_amount": 4.50,
+"total": 47.78,
+"session_id": "xyz789//.",
+"created_at": "2025-01-15T18:30:00Z"
+},
+"client_secret": "pi_123_secret_456" // Stripe PaymentIntent secret
+}
+4.3 Kitchen API (Staff Auth Required)
+Table 6. Kitchen API Endpoints
+Method Path Description
+19
+4Complete API Specification
+GET /api/kitchen/orders Active orders for restaurant (SSE/WebSocket fallback)
+PATCH /api/kitchen/orders/:id/status Update order status
+GET /api/kitchen/orders/today Today's completed orders
+POST /api/kitchen/orders/:id/notes Add kitchen notes to order
+PATCH /api/kitchen/orders/:id/status
+Request:
+{
+"status": "preparing", // accepted | preparing | ready | served | cancelled
+"notes": "Running low on brioche buns"
+}
+Response 200:
+{
+"order": {
+"id": "uuid",
+"status": "preparing",
+"updated_at": "2025-01-15T18:35:00Z"
+}
+}
+// WebSocket broadcasts to all connected clients:
+// { "type": "ORDER_STATUS_UPDATE", "order_id": "uuid", "status": "preparing" }
+4.4 Manager API (Owner/Manager Auth Required)
+Table 7. Manager API Endpoints
+Resource GET POST PATCH DELETE
+/api/manager/menu-categories List Create Update Soft delete
+/api/manager/menu-items List + filter Create Update Soft delete
+/api/manager/customizations List Create Update Delete
+/api/manager/tables List Create Update Soft delete
+/api/manager/tables/:id/qr Get QR data URL Regenerate token - -
+/api/manager/staff List Create Update Deactivate
+20
+4Complete API Specification
+/api/manager/orders List + filter - Update status -
+/api/manager/analytics Dashboard data - - -
+/api/manager/settings Get - Update -
+GET /api/manager/analytics/dashboard
+Query params: ?period=today|week|month&date=2025-01-15
+Response 200:
+{
+"summary": {
+"total_orders": 47,
+"total_revenue": 1284.50,
+"average_order_value": 27.33,
+"active_tables": 8
+},
+"by_hour": [
+{ "hour": 11, "orders": 5, "revenue": 142.00 },
+{ "hour": 12, "orders": 12, "revenue": 356.50 }
+],
+"top_items": [
+{ "name": "Classic Cheeseburger", "quantity": 24, "revenue": 359.76 }
+],
+"status_breakdown": {
+"completed": 38,
+"cancelled": 2,
+"in_progress": 7
+}
+}
+4.5 WebSocket Events
+Table 8. Socket.io Event Reference
+Direction Event Payload Description
+C → S join_table { table_id, session_id } Customer joins table room
+C → S join_kitchen { restaurant_id, token } Staff joins kitchen room
+S → C order_created { order_id, table, items, total } New order notification
+S → C order_status_update { order_id, status, timestamp } Status change broadcast
+21
+4Complete API Specification
+S → C kitchen_accepted { order_id, estimated_time } Kitchen acknowledged
+S → C item_ready { order_id, item_indices[] } Specific items ready
+C → S request_assistance { table_id, type } "Call waiter" feature
+S → C assistance_requested { table_id, type, time } Broadcast to staff
+22
+5User Flows & State Machines
+User Flows & State Machines
+5
+5.1 Customer Order State Machine
+The order lifecycle is the core of dish.ly. Every order transitions through these states:
+PENDING CONFIRMED ACCEPTED PREPARING
+READY_FOR_PICKUP SERVED
+(Awaiting (Paid, notify (Kitchen (Being (Awaiting
+(Customer
+payment) kitchen) acknowledged) cooked) delivery)
+has food)
+| | | | |
+|
+| Payment success | Kitchen accepts | Kitchen starts | Food ready | Staff
+serves |
+v v v v v
+v
++------+ +------+ +------+ +------+ +------+
++------+
+| |---------->| |---------->| |-------->| |-------->| |------
+//>| |
+| | | | | | | | | |
+| |
++------+ +------+ +------+ +------+ +------+
++------+
+| Payment failed
+v
++-------------+ +-----------+
+| PAYMENT |---->| CANCELLED |
+| FAILED | | (Timeout) |
++-------------+ +-----------+
+| Retry succeeds
+v
++------+
+Additional paths:
+PREPARING /-Kitchen can't fulfill//> CANCELLED
+ACCEPTED /-Kitchen rejects//> CANCELLED
+SERVED /-Customer requests refund//> REFUND_REQUESTED /-Manager approves//> REFUNDED
+State Definitions & Business Rules
+State Description Auto-Timeout Customer Visible As
+23
+5User Flows & State Machines
+pending Order created, awaiting payment 15 minutes "Confirming payment..."
+confirmation
+payment_faile Card declined or error - "Payment failed — tap to
+d retry"
+confirmed Payment successful, in kitchen queue - "Order received"
+accepted Kitchen acknowledged, will prepare - "Kitchen confirmed"
+preparing Being cooked/prepared 2x prep "Being prepared" + timer
+time
+ready_for_pic Ready for waiter to deliver 20 minutes "Ready — on its way!"
+kup
+served Delivered to table - "Enjoy your meal!"
+cancelled Cancelled by system or staff - "Cancelled" + reason
+refund_reques Customer requested refund - "Refund pending"
+ted
+refunded Payment reversed - "Refunded"
+5.2 Customer Journey Flow
+Primary Flow: Happy Path
+1. Arrival — Customer sits at table, sees QR code tent/standee
+2. Scan — Opens camera, scans QR → browser opens dish.ly PWA instantly
+3. Table Validation — URL contains table token, API validates → shows restaurant branding
+4. Browse Menu — Scrollable categories, item photos, prices, dietary filters
+5. Customize — Taps item → bottom sheet with size/options/add-ons
+6. Add to Cart — Customizations saved, cart badge updates
+7. Review Cart — Slide-out cart panel, edit quantities, remove items
+8. Checkout — Tap checkout → review order summary
+9. Payment — Stripe Elements loads, enter card or Apple/Google Pay
+10. Confirmation — Success animation, order number displayed, real-time status begins
+11. Track — Live status updates via WebSocket, estimated time countdown
+12. Enjoy — Status → "served", prompt for feedback
+24
+5User Flows & State Machines
+Alternative Flows
+Flow B: Offline Menu Browse → Online Order
+1. Customer had browsed menu earlier (service worker cached)
+2. Opens PWA at table, cache loads instantly
+3. Adds to cart from cached menu
+4. On checkout, network check: if online → proceed; if offline → show "Connect to WiFi" message
+with restaurant WiFi credentials
+Flow C: Cash Payment
+1. Customer selects "Pay at counter" at checkout
+2. Order created with payment_status: pending , payment_method: cash
+3. Order goes to kitchen immediately (no card hold needed)
+4. Customer pays at counter before or after meal
+5. Staff marks payment received in admin dashboard
+Flow D: Group Ordering (Multiple People, Same Table)
+1. Person A scans QR, creates order, pays
+2. Person B scans same QR → sees option: "Join active order or start new"
+3. If join → items added to same table's active order session
+4. Bill splitting: each person pays for their own items
+5.3 Kitchen Staff Flow
+1. Login — Access /kitchen , enter PIN or email/password
+2. Dashboard Loads — Full-screen view, sound on, WebSocket connected
+3. New Order Arrives — Ding sound + visual flash, card appears in "New" column
+4. Review — Card shows table, items, customizations, special notes, timestamp
+5. Accept — Tap "Accept" → moves to "Preparing" column, customer notified
+6. Prepare — Timer counts up from acceptance, color changes (green → yellow → red)
+7. Mark Ready — Tap "Ready" → moves to "Ready" column, customer notified
+8. Served — Waiter taps "Served" (or scans order QR) → order completes
+25
+5User Flows & State Machines
+5.4 Manager Setup Flow (First Time)
+1. Create restaurant account at /admin/signup
+2. Enter restaurant details (name, address, currency, tax rate)
+3. Upload logo, pick brand color
+4. Connect Stripe account (OAuth redirect)
+5. Add menu categories (Starters, Mains, Drinks, Desserts)
+6. Add menu items with photos, descriptions, prices, allergens
+7. Add customizations to items (sizes, toppings, extras)
+8. Add tables with numbers/sections
+9. Generate QR codes for each table
+10. Download QR codes, print on tent cards
+11. Add staff accounts with roles
+12. Test full flow with a dummy order
+13. Go live!
+26
+6Screen-by-Screen Design Spec
+Screen-by-Screen Design Spec
+6
+6.1 Customer PWA Screens
+Screen 1: QR Landing (/:restaurantSlug/:tableToken)
+Property Spec
+Purpose Validate table, show restaurant branding, load menu
+Layout Full-screen splash with centered logo, animated loader
+States Loading → Valid table → Invalid/Expired table
+API Call GET /api/t/:token (validates table + returns restaurant_id)
+Error UI "This QR code has expired" with refresh button
+Animation Logo pulse 1.5s, skeleton shimmer for menu preload
+Edge Case Table inactive → show "Please see host for seating"
+Screen 2: Menu Browser
+Property Spec
+Purpose Browse categories and items
+Layout Sticky header with restaurant name, horizontal category tabs, vertical item grid
+Header Restaurant logo (small), "Table 12", cart icon with badge
+Category Tabs Horizontally scrollable pills, sticky below header, active state highlighted
+Item Card Left: image 80x80 rounded. Right: name, description 2 lines, price, dietary badges
+Filters FAB (floating action button) for dietary filters (Vegan, GF, Halal)
+Pull-to-refresh Reload menu data
+Skeleton 6 placeholder cards with shimmer animation
+Empty State "No items in this category" with back navigation
+27
+6Screen-by-Screen Design Spec
+Screen 3: Item Detail / Customization Sheet
+Property Spec
+Purpose View item details, select customizations, add to cart
+Layout Bottom sheet modal (covers 85% of screen)
+Image Hero image, full width of sheet, 200px height, object-fit cover
+Content Name, description, allergens warning pills, preparation time
+Customizations Radio buttons (single-select), checkboxes (multi-select), each with price
+Quantity Stepper: [-] 1 [+], min 1, max 20
+Special Notes Textarea, max 200 chars, placeholder "Any special requests?"
+Price Calculation Real-time: Base + customizations × quantity
+Add Button Sticky bottom: "Add to Cart — $18.99", disabled if required choices missing
+Animation Sheet slides up 300ms ease-out, backdrop fades in
+Screen 4: Cart Panel
+Property Spec
+Purpose Review and edit cart contents
+Layout Slide-out panel from right (desktop) or full-screen modal (mobile)
+Header "Your Order (Table 12)", close button
+Item List Each item: name, customizations as subtext, quantity stepper, line total, delete icon
+Collapsible Tap item to expand and edit customizations
+Summary Subtotal, tax, service charge, tip selector (0/10/15/20/custom), total
+Tip Selector Segmented control: $0 / 10% / 15% / 20% / Other
+Special Instructions Textarea for entire order
+Checkout Button Sticky bottom, disabled if cart empty
+28
+6Screen-by-Screen Design Spec
+Empty State Cart icon + "Your cart is empty" + "Browse Menu" CTA
+Screen 5: Checkout / Payment
+Property Spec
+Purpose Review order, enter payment info, place order
+Layout Two sections: Order Summary (collapsible) + Payment Form
+Order Summary Items, quantities, subtotal, tax, tip, total — collapsed by default on mobile
+Customer Info Name input (optional), phone input (optional, for order lookup)
+Payment Method Tabs: "Pay with Card" / "Pay at Counter"
+Card Payment Stripe Elements: Card number, expiry, CVC, ZIP
+Digital Wallets Apple Pay / Google Pay buttons (if available)
+Cash Payment Info message: "Pay at the counter before you leave"
+Place Order Button Full-width, shows processing spinner during submission
+Validation Required fields highlighted, inline errors below inputs
+3D Secure Handle Stripe 3DS redirect modal
+Screen 6: Order Confirmation & Tracking
+Property Spec
+Purpose Confirm successful order, show real-time status
+Layout Centered status visualization + order details below
+Status Visual Vertical stepper: Confirmed → Preparing → Ready → Served
+Active Step Animated pulse on current step, checkmark on completed
+Timer "Estimated: 12 minutes" countdown from prep time
+Order Details Collapsible: items, customizations, table number, order ID
+Actions "Call Waiter" button, "Order More" (adds to same session)
+29
+6Screen-by-Screen Design Spec
+Success Animation Confetti burst on "Served" status
+WebSocket Auto-reconnect with exponential backoff, show "Reconnecting..." banner
+Background Keep-alive ping every 30s to maintain session
+6.2 Kitchen Display System (KDS) Screens
+Screen K1: KDS Login
+Restaurant slug input (or auto-detect from URL)
+PIN code entry (4-6 digits) for fast login
+Alternative: email/password
+"Remember this device" checkbox
+Auto-redirect to dashboard on valid token
+Screen K2: Order Dashboard (Kanban Board)
+Property Spec
+Layout 4-column kanban: NEW | PREPARING | READY | SERVED
+Columns Scrollable independently, column headers show count badge
+Order Card Table number (large), items list, customizations, special notes, timer
+Timer Colors <50% time: green, 50-80%: yellow, >80%: red, overdue: flashing red
+Card Actions Swipe left (mobile) or buttons (desktop): Accept → Start → Ready → Serve
+New Order Alert Sound + visual flash on card entrance
+Bulk Actions Select multiple cards, bulk mark ready
+Auto-refresh Full sync every 60s as WebSocket fallback
+Sound Toggle Mute button in header
+Screen K3: Order Detail Modal
+Full order information
+Each item with customizations printed style
+30
+6Screen-by-Screen Design Spec
+Special notes highlighted in yellow
+Customer name and phone (if provided)
+Action buttons: Accept / Delay 5min / Cancel
+Print button (generates kitchen ticket)
+6.3 Manager Dashboard Screens
+Screen M1: Overview / Analytics
+Revenue cards: Today, This Week, This Month vs previous period
+Sparkline charts for hourly order volume
+Top 5 items table with quantity and revenue
+Active orders widget with real-time count
+Recent orders table (last 20)
+Date range picker (Today / Week / Month / Custom)
+Screen M2: Menu Management
+Category list (drag-to-reorder)
+Item grid with thumbnail, name, price, availability toggle
+"Add Item" button → full form modal
+Item form: name, description, price, category, image upload, allergens, dietary tags, prep time
+Customization builder: add groups, add options, set prices, set required/optional
+Bulk actions: mark available/unavailable, delete
+Search and filter by category, availability
+Screen M3: Table & QR Management
+Table grid: number, section, seats, QR preview, actions
+Add table form: number, section (dropdown), seats
+QR Code viewer: large modal with download PNG/SVG
+Print layout: select tables → generate printable sheet with cutting guides
+Regenerate token button (invalidates old QR)
+Bulk generate for range (Tables 1-20)
+31
+6Screen-by-Screen Design Spec
+Screen M4: Staff Management
+Staff table: name, email, role, last login, status
+Add staff form: name, email, role, generate temp password
+PIN code management: view/set PIN for KDS login
+Role badges: Owner, Manager, Chef, Staff
+Deactivate/reactivate accounts
+Screen M5: Settings
+Restaurant details (name, address, phone, timezone)
+Branding (logo upload, primary color picker)
+Financial (currency, tax rate, service charge, tip suggestions)
+Operating hours (per-day open/close)
+Features toggle: pre-ordering, reservations, call waiter, split bill
+Payment: Stripe connection status, disconnect
+Danger zone: delete restaurant data
+32
+7Real-Time & WebSocket Design
+Real-Time & WebSocket Design
+7
+7.1 WebSocket Architecture
+Socket.io manages all real-time communication. Three room types isolate data:
+Table 9. WebSocket Room Structure
+Room Type Format Who Joins Purpose
+Table table:{table_id} Customers at table Order status updates for diners
+Kitchen kitchen:{restaurant_id} KDS devices New orders, status changes
+Restaurant resto:{restaurant_id} Manager dashboard Analytics refresh signals
+7.2 Connection Lifecycle
+1. Connection — Client establishes Socket.io connection with auth token
+2. Authentication — Server validates JWT, determines user type
+3. Room Assignment — Server joins socket to appropriate room(s)
+4. Heartbeat — Client pings every 30s, server responds with pong
+5. Disconnect — On disconnect, server logs duration, cleans up rooms
+6. Reconnect — Client auto-reconnects with exponential backoff (1s → 2s → 4s → 8s max), rejoins
+rooms, requests missed events
+7.3 Event Payload Specifications
+33
+7Real-Time & WebSocket Design
+Server → Client: ORDER_CREATED
+{
+"type": "ORDER_CREATED",
+"timestamp": "2025-01-15T18:30:00.000Z",
+"data": {
+"order_id": "550e8400-e29b-41d4-a716-446655440000",
+"table_number": "12",
+"table_section": "Patio",
+"customer_name": "John",
+"item_count": 3,
+"total": 47.78,
+"items": [
+{
+"name": "Classic Cheeseburger",
+"quantity": 2,
+"customizations": ["Double Patty", "No Onions"],
+"special_notes": "No pickles"
+}
+],
+"special_instructions": "Birthday!",
+"preparation_time_estimate": 18
+}
+}
+Server → Client: ORDER_STATUS_UPDATE
+{
+"type": "ORDER_STATUS_UPDATE",
+"timestamp": "2025-01-15T18:35:00.000Z",
+"data": {
+"order_id": "550e8400-e29b-41d4-a716-446655440000",
+"status": "preparing",
+"previous_status": "accepted",
+"changed_by": "Chef Gordon",
+"estimated_ready_at": "2025-01-15T18:48:00.000Z"
+}
+}
+7.4 Fallback Strategy (Polling)
+If WebSocket fails (corporate firewall, old browser):
+1. Auto-detect after 3 failed connection attempts
+34
+7Real-Time & WebSocket Design
+2. Switch to SSE (Server-Sent Events) if supported
+3. Fall back to polling: GET /api/orders/:id/status every 10s
+4. Show "Live updates unavailable — refreshing every 10s" banner
+35
+8Payment Integration
+Payment Integration
+8
+8.1 Stripe Integration Flow
++-----------+ POST /api/payment/intent +------------+ Create PaymentIntent
++-------------+
+| Customer |------------------------------>| API Server |------------------------->|
+Stripe API |
+| Checkout | | | ($47.78) |
+|
++-----------+ +------------+ +/-
+-----------+
+^ |
+|
+| { client_secret, order_id } |
+|
++--------------------------------------------+
+|
+|
+|
+| Stripe.js confirmCardPayment
+|
++--------------------------------------------------------------------------------
+---->+
+|
+|
+| Webhook: payment_intent.succeeded
+|
+|<-------------------------------------------------------------------------------
+-----+
+|
+|
+| +------------------+ +------------------+ +------------------+
+|
++------>| Update order to | | WebSocket: order | | WebSocket: order |
+|
+| CONFIRMED | | confirmed ----->| | confirmed ----->|
+|
+| (Database) | | (Kitchen KDS) | | (Customer PWA) |
+|
++------------------+ +------------------+ +------------------+
+|
+36
+8Payment Integration
+8.2 Payment Methods
+Table 10. Supported Payment Methods
+Method Flow Stripe Integration Notes
+Credit/Debit Stripe Elements inline PaymentIntent + Primary method
+Card form confirmCardPayment
+Apple Pay Apple Pay button → PaymentRequestButton Safari/iOS only
+biometric
+Google Pay GPay button → biometric PaymentRequestButton Chrome/Android
+Cash Select "Pay at counter" None Staff confirms
+later
+8.3 Webhook Handlers
+Webhook Event Action Edge Cases
+payment_intent.succ Update order to confirmed, notify kitchen, Idempotency: check order not
+eeded notify customer already confirmed
+payment_intent.paym Update order to payment_failed, notify Log failure code for analytics
+ent_failed customer with retry option
+charge.refunded Update order to refunded, notify customer Partial vs full refund handling
+payment_intent.canc Update order to cancelled Only if status was still pending
+eled
+37
+8Payment Integration
+8.4 Idempotency & Duplicate Prevention
+// Critical: Every PaymentIntent creation uses idempotency key
+const idempotencyKey = `order_${orderId}_${timestamp}`;
+// Webhook handler checks before processing
+if (order.payment_status //= 'paid') {
+return { status: 'already_processed' }; // 200 OK, no action
+}
+38
+9Edge Cases & Error Handling
+Edge Cases & Error Handling
+9
+9.1 Customer-Facing Edge Cases
+Table 11. Customer Edge Case Handling
+Scenario Trigger Handling UI Message
+QR Code Expired Table token Show error, prompt to "This code is expired. Please
+regenerated scan new QR scan the QR code on your
+table."
+Table Inactive Table marked Block ordering, show "This table is not in service.
+inactive in admin message Please see the host."
+Restaurant Closed Outside operating Show menu but disable "We are currently closed.
+hours ordering Browse our menu for next
+time!"
+Menu Item Real-time Gray out item, disable "Sold out for today" badge
+Unavailable unavailability add
+Customization Ingredient out of Disable option in sheet "Temporarily unavailable"
+Option Unavailable stock
+Cart Lost on Refresh Page reload Persist to Cart restored automatically
+sessionStorage
+Payment Declined Insufficient funds Show error, allow retry "Card declined. Try another
+card or pay at the counter."
+Payment Timeout 15min no payment Auto-cancel order "Order expired. Please try
+again."
+Network Loss Mid- WiFi drops Queue request, retry "Reconnecting... Your order is
+Order 3x safe."
+Double Order Customer pays Idempotency key Silent prevention server-side
+twice prevents duplicate
+Kitchen >20 orders in Show estimated wait "High demand — estimated
+Overwhelmed queue time wait: 35 min"
+Order Cancellation Customer changes Allow cancel within "Cancel order" button with
+mind 2min of confirmed countdown
+39
+9Edge Cases & Error Handling
+Refund Request Wrong item / quality "Request refund" → staff "Refund request sent to
+issue approval manager"
+Split Bill Group wants Assign items to people, "Split bill" option at checkout
+separate checks separate payments
+Add to Order After Customer wants New sub-order linked to "Order more — added to
+Payment more food table session your table"
+Call Waiter Need water, WebSocket alert to staff "Someone will be right over!"
+napkins, help
+Allergen Warning Item contains Highlight allergen pills, "This contains [allergen].
+allergens show warning modal Proceed?"
+Dietary Filter Zero Vegan filter shows Show empty state with "No vegan options in this
+Results nothing suggestion category. Try 'Sides'!"
+Large Party 10+ people ordering Support bulk cart, extended No special UI, backend
+timers handles scale
+Phone Battery Customer can't Order continues N/A — physical fallback
+Dies track order processing, staff can assist
+9.2 Kitchen Edge Cases
+Table 12. Kitchen Edge Case Handling
+Scenario Handling
+Kitchen tablet disconnects Auto-reconnect, fetch missed orders on reconnect
+Duplicate new order alert Idempotency: check order_id not already in board
+Multiple tablets logged in All receive same events, state syncs via server
+Order modified after acceptance Show modification badge, highlight changed items
+Item 86'd (out of stock) Staff marks item unavailable → propagates to all customers
+Kitchen closed mid-service Stop accepting new orders, show "Kitchen closed" on customer side
+Extremely large order (>20 items) Expand card vertically, add scroll within card if needed
+Special characters in notes Sanitize HTML, preserve emoji (birthday messages)
+Staff accidentally cancels Undo button (5 second grace period), audit log
+40
+9Edge Cases & Error Handling
+9.3 System-Level Edge Cases
+Table 13. System Edge Cases
+Scenario Handling
+Stripe webhook delivery Stripe retries with exponential backoff (up to 3 days). Endpoint must be
+failure idempotent.
+Database connection lost Return 503, client retries with backoff. Order state stored in Redis if
+mid-order available.
+Server restart during service Socket.io rooms empty, clients auto-reconnect and rejoin. Kitchen re-
+fetches active orders.
+Clock skew between servers All timestamps in UTC, NTP synced. Client displays in local timezone.
+Concurrent status updates Database row-level locking (SELECT FOR UPDATE) on order status
+transitions.
+Malformed QR code scan Validate token format (32+ char hex), return 404 for invalid.
+Brute force QR scanning Rate limit: 10 requests/min per IP on table validation endpoint.
+DDoS on menu endpoint Cloudflare/Replit WAF rate limiting. Menu cached 5 minutes.
+Image upload too large Max 5MB, auto-resize to 800x800 WebP, reject non-image files.
+9.4 Error Response Standard
+// Standard error response format
+{
+"error": {
+"code": "ITEM_UNAVAILABLE",
+"message": "This item is currently sold out",
+"details": {
+"item_id": "uuid",
+"item_name": "Truffle Fries"
+},
+"timestamp": "2025-01-15T18:30:00Z",
+"request_id": "req_abc123" // For server log correlation
+}
+}
+41
+10Security & Compliance
+Security & Compliance
+10
+10.1 Authentication & Authorization
+JWT Token Structure
+// Access Token (15 min expiry)
+{
+"sub": "staff_uuid",
+"restaurant_id": "resto_uuid",
+"role": "chef",
+"iat": 1705338600,
+"exp": 1705339500
+}
+// Refresh Token (7 days)
+{
+"sub": "staff_uuid",
+"token_version": 3,
+"exp": 1705943400
+}
+Authorization Matrix
+Table 14. Role-Based Access Control
+Endpoint Owner Manager Chef Staff
+GET /api/r/:slug/menu N/A N/A N/A Public
+POST /api/orders N/A N/A N/A Public
+KITCHEN: View orders Yes Yes Yes Yes
+KITCHEN: Update status Yes Yes Yes Yes
+MANAGER: Analytics Yes Yes No No
+MANAGER: Menu CRUD Yes Yes No No
+MANAGER: Staff CRUD Yes Yes No No
+MANAGER: Settings Yes Partial No No
+42
+10Security & Compliance
+MANAGER: Refund Yes Yes No No
+10.2 Data Security
+Passwords: bcrypt with cost factor 12
+QR Tokens: Cryptographically random 32-byte strings (URL-safe base64), not sequential
+PCI Compliance: No card data touches our servers — Stripe Elements handles all card input in
+iframe
+HTTPS: All traffic over TLS 1.3, HSTS enabled
+CORS: Strict origin whitelist, credentials required
+Rate Limiting: 100 req/min per IP general, 10 req/min auth endpoints
+Input Validation: Zod schemas on all API inputs, SQL injection prevention via parameterized
+queries
+XSS Prevention: React auto-escapes, sanitize HTML in descriptions (DOMPurify)
+10.3 Privacy (GDPR/CCPA)
+Customer phone numbers optional, encrypted at rest if provided
+Order history anonymized after 90 days (retain aggregates)
+Cookie consent banner for analytics cookies
+Data export endpoint for customer request
+Right to deletion: cascade delete customer PII, keep anonymized order data
+43
+11Implementation Roadmap
+Implementation Roadmap
+11
+11.1 Phase 1: Foundation (Week 1-2)
+Table 15. Phase 1 Tasks
+Task Priority Est. Hours
+Replit project setup (Node.js + React + Vite) P0 2
+PostgreSQL schema creation (all tables) P0 4
+Drizzle ORM setup with type generation P0 3
+Express server boilerplate + middleware P0 2
+JWT authentication system (staff) P0 4
+Restaurant registration + login P0 3
+Basic React routing (3 apps) P0 2
+Tailwind + shadcn/ui theming P0 2
+API: Menu CRUD (manager) P0 4
+API: Menu public read (customer) P0 2
+Phase 1 Total 28 hours
+11.2 Phase 2: Customer Experience (Week 3-4)
+Table 16. Phase 2 Tasks
+Task Priority Est. Hours
+Customer PWA shell + navigation P0 3
+QR scanning page (camera + manual entry fallback) P0 4
+Menu browser with categories P0 4
+Item detail / customization bottom sheet P0 5
+44
+11Implementation Roadmap
+Cart state management (Context or Zustand) P0 3
+Cart panel UI P0 3
+Checkout flow + order summary P0 3
+Stripe Elements integration P0 5
+Order confirmation + tracking screen P0 4
+Service worker + PWA manifest P1 3
+Offline menu caching P1 3
+Phase 2 Total 40 hours
+11.3 Phase 3: Kitchen Display System (Week 5)
+Table 17. Phase 3 Tasks
+Task Priority Est. Hours
+Socket.io server setup + room management P0 4
+KDS login page (PIN + email) P0 2
+Kanban board UI (4 columns) P0 4
+Order card component with timer P0 3
+Status update API + WebSocket events P0 3
+Sound notifications P0 2
+Auto-refresh + sync on reconnect P1 2
+Order detail modal P1 2
+Phase 3 Total 22 hours
+11.4 Phase 4: Manager Dashboard (Week 6-7)
+Table 18. Phase 4 Tasks
+Task Priority Est. Hours
+45
+11Implementation Roadmap
+Manager login + auth guard P0 2
+Overview analytics page P0 4
+Menu management (CRUD) P0 5
+Customization builder P0 4
+Table management + QR generation P0 4
+Staff management P1 3
+Settings page P1 3
+Order history with filters P1 3
+Phase 4 Total 28 hours
+11.5 Phase 5: Polish & Launch (Week 8)
+Table 19. Phase 5 Tasks
+Task Priority Est. Hours
+Cash payment flow P1 2
+"Call Waiter" feature P1 2
+Order cancellation (customer, 2-min window) P1 2
+Refund request flow P2 3
+Group ordering / split bill P2 5
+Push notifications (Web Push API) P2 3
+Analytics materialized views + cron P2 3
+End-to-end testing P0 4
+Performance optimization P1 3
+Documentation + deployment P1 2
+Phase 5 Total 29 hours
+46
+11Implementation Roadmap
+Total Estimated Effort: ~147 hours (8 weeks @ ~18 hrs/week)
+Phases 1-4 deliver a fully functional MVP. Phase 5 adds premium features. You can launch
+after Phase 4 and iterate.
+47
+12Replit Deployment Guide
+Replit Deployment Guide
+12
+12.1 Project Structure
+dishly/
+├── .replit # Replit configuration
+├── replit.nix # Nix packages (Node, PostgreSQL)
+├── package.json # Root workspace config
+├── tsconfig.json
+├──
+├── apps/
+│ ├── customer/ # Customer PWA
+│ │ ├── index.html
+│ │ ├── src/
+│ │ │ ├── main.tsx
+│ │ │ ├── App.tsx
+│ │ │ ├── pages/
+│ │ │ ├── components/
+│ │ │ ├── hooks/
+│ │ │ ├── stores/ # Zustand state
+│ │ │ └── types/
+│ │ └── package.json
+│ │
+│ ├── kitchen/ # Kitchen Display System
+│ │ ├── index.html
+│ │ ├── src/
+│ │ └── package.json
+│ │
+│ └── admin/ # Manager Dashboard
+│ ├── index.html
+│ ├── src/
+│ └── package.json
+│
+├── server/ # Shared Express backend
+│ ├── src/
+│ │ ├── index.ts # Entry point
+│ │ ├── routes/ # API routes
+│ │ ├── middleware/ # Auth, error handling
+│ │ ├── services/ # Business logic
+│ │ ├── websocket/ # Socket.io setup
+│ │ ├── db/ # Drizzle config + schema
+│ │ └── types/
+│ └── package.json
+│
+└── packages/
+└── shared/ # Shared types, utilities
+└── src/
+48
+12Replit Deployment Guide
+12.2 Replit Configuration
+.replit file
+run = "cd server /& npm run dev"
+hidden = [".config"]
+[nix]
+channel = "stable-24_05"
+[deployment]
+run = ["sh", "-c", "cd server /& npm start"]
+deploymentTarget = "cloudrun"
+[[ports]]
+localPort = 3000
+externalPort = 80
+[[ports]]
+localPort = 5432
+externalPort = 5432
+replit.nix (PostgreSQL included)
+{ pkgs }: {
+deps = [
+pkgs.nodejs_20
+pkgs.postgresql
+];
+}
+12.3 Environment Variables
+# .env (Secrets in Replit)
+DATABASE_URL=postgresql://user:pass@localhost:5432/dishly
+JWT_SECRET=your-super-secret-key-min-32-chars
+JWT_REFRESH_SECRET=another-secret-key-min-32-chars
+STRIPE_SECRET_KEY=sk_test_//.
+STRIPE_WEBHOOK_SECRET=whsec_//.
+STRIPE_PUBLISHABLE_KEY=pk_test_//.
+FRONTEND_URL=https://dishly.yourusername.replit.app
+49
+12Replit Deployment Guide
+12.4 Database Setup on Replit
+# Start PostgreSQL
+pg_ctl start -D $PGDATA
+# Create database
+createdb dishly
+# Run migrations
+cd server /& npx drizzle-kit migrate
+12.5 Build & Deploy
+# Development (all apps + server)
+npm run dev # Concurrent: Vite dev servers + nodemon
+# Production build
+npm run build # Build all 3 frontend apps to dist/
+npm start # Start production server
+# Deploy to Replit Autoscale
+# Click "Deploy" in Replit UI — targets Cloud Run
+Replit Limitations
+Free tier: PostgreSQL must be started manually in background. For production, use Neon
+PostgreSQL (free tier: 500MB) and connect via connection string. Replit's built-in DB works
+for prototyping.
+50
+13Testing Strategy
+Testing Strategy
+13
+13.1 Test Pyramid
+Table 20. Testing Layers
+Coverage
+Layer Tool What to Test
+Target
+Unit Tests Vitest Utility functions, calculations, validators 80%
+Component React Testing Individual components in isolation 60%
+Tests Library
+API Tests Supertest All API endpoints, auth, validation 90%
+Integration Tests Vitest + test DB Order flow, payment webhooks, 70%
+WebSocket
+E2E Tests Playwright Critical user journeys Core flows only
+13.2 Critical Test Scenarios
+1. Order Creation: Valid input → order created with correct totals, tax calculation accurate
+2. Payment Flow: Successful Stripe charge → order confirmed → kitchen notified
+3. Status Transitions: Each valid transition works, invalid transitions rejected
+4. QR Validation: Valid token → table found, invalid → 404, expired → specific error
+5. Auth: Valid credentials → JWT returned, invalid → 401, expired token → 403
+6. Role Access: Chef cannot access analytics, manager can
+7. Webhook Idempotency: Duplicate webhook → no double-processing
+8. Concurrent Orders: Multiple orders same table → all created independently
+51
+13Testing Strategy
+13.3 Manual Testing Checklist
+Customer Flow:
+[ ] Scan QR on iPhone (Safari)
+[ ] Scan QR on Android (Chrome)
+[ ] Browse menu categories
+[ ] Add item with customizations
+[ ] Edit cart quantity
+[ ] Complete card payment
+[ ] Verify order appears in KDS
+[ ] Watch status update in real-time
+[ ] Test cash payment flow
+[ ] Test offline mode
+[ ] Test "Call Waiter"
+Kitchen Flow:
+[ ] Login with PIN
+[ ] Accept new order
+[ ] Update status through full lifecycle
+[ ] Test sound notification
+[ ] Test multiple tabs open
+[ ] Test reconnect after disconnect
+Manager Flow:
+[ ] Add menu category
+[ ] Add menu item with image
+[ ] Add customizations
+[ ] Generate QR codes
+[ ] View analytics dashboard
+[ ] Add staff member
+[ ] Process refund
+[ ] Toggle item availability
+52
+14Appendices
+Appendices
+14
+Appendix A: QR Code Specification
+Format: dishly.replit.app/t/{restaurant_slug}/{table_token}
+Example: dishly.replit.app/t/the-burger-joint/a1b2c3d4e5f6//.
+Table Token: crypto.randomBytes(32).toString('base64url')
+Result: 43-character URL-safe string
+QR Code Rendering:
+- Size: 300x300px minimum for print
+- Error correction: Level H (30% redundancy)
+- Format: SVG for print, PNG for screen
+- Include: Restaurant logo in center (30% of QR)
+- Color: Dark on light (default), customizable brand color
+Print Template:
+- Tent card: 4x6 inches, folded
+- QR centered, restaurant name above
+- "Scan to order & pay" below
+- WiFi network name/password (optional)
+Appendix B: PWA Configuration
+// manifest.json (auto-generated per restaurant)
+{
+"name": "The Burger Joint — Order",
+"short_name": "Burger Joint",
+"start_url": "/t/the-burger-joint/T12",
+"display": "standalone",
+"background_color": "#ffffff",
+"theme_color": "#ff6b35",
+"icons": [
+{ "src": "/icon-192.png", "sizes": "192x192" },
+{ "src": "/icon-512.png", "sizes": "512x192" }
+]
+}
+53
+14Appendices
+Appendix C: Database Seeding Script
+// seed.ts — Run with: npx tsx seed.ts
+const seedData = {
+restaurant: {
+slug: "demo-diner",
+name: "Demo Diner",
+currency: "USD",
+tax_rate: 0.0825
+},
+categories: [
+{ name: "Starters", sort_order: 1 },
+{ name: "Burgers", sort_order: 2 },
+{ name: "Sides", sort_order: 3 },
+{ name: "Drinks", sort_order: 4 },
+{ name: "Desserts", sort_order: 5 }
+],
+tables: Array.from({ length: 12 }, (_, i) /> ({
+number: `${i + 1}`,
+section: i < 8 ? "Indoor" : "Patio",
+seats: 4
+}))
+};
+Appendix D: Performance Budgets
+Table 21. Performance Targets
+Metric Target How
+First Contentful Paint < 1.5s Inline critical CSS, preload fonts
+Largest Contentful Paint < 2.5s Lazy load images, WebP format
+Time to Interactive < 3.5s Code split by route
+Menu API Response < 200ms Indexed queries, response caching
+Order Creation API < 500ms DB transaction optimized
+WebSocket Latency < 100ms Same-region deployment
+Bundle Size (Customer) < 200KB gzipped Tree shake, lazy load
+54
+14Appendices
+Bundle Size (Kitchen) < 150KB gzipped Minimal dependencies
+Appendix E: Third-Party Dependencies
+Table 22. Key Dependencies
+Package Version Purpose
+react ^18.3 UI framework
+react-router-dom ^6.26 Routing
+zustand ^4.5 State management
+@stripe/stripe-js ^4.0 Payment elements
+socket.io-client ^4.7 Real-time (client)
+express ^4.19 API server
+socket.io ^4.7 Real-time (server)
+drizzle-orm ^0.33 Database ORM
+postgres ^3.4 Postgres driver
+jsonwebtoken ^9.0 JWT auth
+bcryptjs ^2.4 Password hashing
+zod ^3.23 Input validation
+qrcode ^1.5 QR generation
+stripe ^16.0 Payment processing
+You're Ready to Build
+This specification covers every aspect of dish.ly. Start with Phase 1 (the foundation), and work
+through each phase methodically. The modular architecture means you can demo the
+customer experience early, even before the kitchen or manager interfaces are complete.
+Good luck with the build!
+55
